@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "edgebuild"
+version = "0.1.0"
+description = "Compiles proprietary Python business logic into a protected, deployment-ready package while preserving the original execution model."
+requires-python = ">=3.9"
+readme = "README.md"
+
+[project.scripts]
+edgebuild = "edgebuild.cli:main"
+
+[project.optional-dependencies]
+# Required for `edgebuild build --backend nuitka` (the CLI default). A
+# working C compiler (gcc/clang on Linux/macOS, MSVC on Windows) must
+# also be installed separately -- pip can't install that part for you.
+compile = ["nuitka>=2.4"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

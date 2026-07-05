@@ -1,0 +1,3 @@
+
+[compile]
+nuitka>=2.4
