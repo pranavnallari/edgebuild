@@ -67,6 +67,34 @@ edgebuild --verbose build path/to/project/
 Input can be a folder or a `.zip` archive. The source project is never
 modified.
 
+## Use as a library
+
+Everything the CLI does is also available as a plain Python API — the
+`edgebuild` console script (`cli.py`) is just a thin wrapper over it:
+
+```python
+from edgebuild import build, inspect_project, Builder
+
+# One-shot build. Defaults to --backend copy (no C toolchain / Nuitka
+# needed) -- this differs from the CLI, which defaults to nuitka.
+result = build("path/to/project", output="build/")
+print(result.output_root, result.module_count, result.backend)
+
+# See what EdgeBuild finds without building anything (same as `edgebuild inspect`)
+project = inspect_project("path/to/project")
+print(project.modules, project.unresolved_imports)
+
+# Reuse one Builder (e.g. same --venv) across multiple calls
+builder = Builder(venv="/path/to/deploy/venv")
+result = builder.build("path/to/project", output="build/", backend="nuitka")
+```
+
+`build()` / `inspect_project()` accept the same options as the CLI
+(`output`, `backend`, `venv`, `entry_point`, `nuitka_options`). `build()`
+raises `edgebuild.BuildError` if the project has unresolved imports or the
+chosen backend fails; checking `project.unresolved_imports` up front lets
+you avoid that instead of catching the error.
+
 ## What a build produces
 
 With `--backend copy` (or the library default):
@@ -144,7 +172,8 @@ compiled build.)
 
 ```
 src/edgebuild/
-├── cli.py              # build / inspect / clean commands
+├── __init__.py          # public library API: Builder, build(), inspect_project()
+├── cli.py               # build / inspect / clean commands (thin wrapper over __init__.py)
 └── core/
     ├── constants.py
     ├── project.py       # the immutable Project model
