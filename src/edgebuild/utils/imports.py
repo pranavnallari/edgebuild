@@ -52,17 +52,116 @@ def get_stdlib_module_names() -> frozenset[str]:
     return frozenset(set(sys.builtin_module_names) | fallback_extra)
 
 
+def _parse_pyvenv_cfg(venv: Path) -> dict[str, str]:
+    """Best-effort parse of <venv>/pyvenv.cfg into a key -> value dict."""
+    cfg_path = venv / "pyvenv.cfg"
+    if not cfg_path.exists():
+        return {}
+    values: dict[str, str] = {}
+    for line in cfg_path.read_text(errors="replace").splitlines():
+        if "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        values[key.strip()] = value.strip()
+    return values
+
+
+def _system_site_dirs_for_base(base_python_bin_dir: Path) -> list[Path]:
+    """Given a base interpreter's bin/ dir (from pyvenv.cfg's `home`),
+    return that interpreter's own site-packages / dist-packages dirs.
+
+    Debian/Ubuntu ship apt-installed packages (this is where things like
+    system OpenCV or vendor-provided TensorRT wheels commonly end up) under
+    `dist-packages`, not `site-packages` -- both naming conventions are
+    checked, versioned and version-less alike.
+    """
+    base_prefix = base_python_bin_dir.parent
+    dirs = []
+    for lib_root in (base_prefix / "lib", base_prefix / "lib64"):
+        if not lib_root.is_dir():
+            continue
+        for py_dir in lib_root.glob("python*"):
+            dirs.append(py_dir / "site-packages")
+            dirs.append(py_dir / "dist-packages")
+        # Debian's version-less alias, e.g. /usr/lib/python3/dist-packages
+        dirs.append(lib_root / "python3" / "dist-packages")
+    return [p for p in dirs if p.exists()]
+
+
+def _follow_pth_files(directory: Path) -> list[Path]:
+    """Resolve extra search roots recorded in .pth files inside `directory`.
+
+    Some installers (older-style editable installs, vendor packages that
+    ship native libraries outside site-packages, nvidia-pyindex-style
+    packages, etc.) don't drop the actual package under `directory` at
+    all -- they drop a .pth file whose lines are extra paths to add to
+    sys.path. Lines starting with `import` are executable and skipped
+    (evaluating arbitrary code here would be unsafe); blank lines and
+    `#`-comments are also skipped.
+    """
+    extra: list[Path] = []
+    try:
+        pth_files = list(directory.glob("*.pth"))
+    except OSError:
+        return extra
+    for pth in pth_files:
+        try:
+            lines = pth.read_text(errors="replace").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            line = line.strip()
+            if not line or line.startswith("#") or line.startswith("import"):
+                continue
+            candidate = Path(line)
+            if not candidate.is_absolute():
+                candidate = (directory / candidate).resolve()
+            if candidate.is_dir():
+                extra.append(candidate)
+    return extra
+
+
 def get_site_packages_dirs(venv: Optional[Path] = None) -> list[Path]:
-    """Return site-packages directories to treat as "third-party"."""
+    """Return site-packages directories to treat as "third-party".
+
+    Beyond the venv's own site-packages, this also accounts for:
+      * `include-system-site-packages = true` venvs (pyvenv.cfg), which
+        expose a base/system interpreter's packages without physically
+        containing them
+      * Debian/Ubuntu's `dist-packages` convention, used by apt-installed
+        Python packages (common for vendor libraries like system OpenCV
+        or board-vendor TensorRT wheels) alongside or instead of
+        `site-packages`
+      * extra roots recorded in `.pth` files, which some installers use
+        instead of placing the real package directory in site-packages
+    """
     if venv is not None:
         venv = venv.resolve()
         candidates = []
         # POSIX venv layout
         for lib_dir in (venv / "lib").glob("python*"):
             candidates.append(lib_dir / "site-packages")
+            candidates.append(lib_dir / "dist-packages")
         # Windows venv layout
         candidates.append(venv / "Lib" / "site-packages")
-        return [p for p in candidates if p.exists()]
+        dirs = [p for p in candidates if p.exists()]
+
+        cfg = _parse_pyvenv_cfg(venv)
+        if cfg.get("include-system-site-packages", "").lower() == "true":
+            home = cfg.get("home") or cfg.get("base-executable")
+            if home:
+                dirs.extend(_system_site_dirs_for_base(Path(home)))
+
+        for d in list(dirs):
+            dirs.extend(_follow_pth_files(d))
+        # De-duplicate while preserving order.
+        seen: set[Path] = set()
+        unique_dirs = []
+        for d in dirs:
+            if d not in seen:
+                seen.add(d)
+                unique_dirs.append(d)
+        return unique_dirs
 
     # Fall back to the interpreter currently running EdgeBuild.
     dirs = []
@@ -73,7 +172,16 @@ def get_site_packages_dirs(venv: Optional[Path] = None) -> list[Path]:
     purelib = sysconfig.get_path("purelib")
     if purelib:
         dirs.append(Path(purelib))
-    return [p for p in dirs if p.exists()]
+    dirs = [p for p in dirs if p.exists()]
+    for d in list(dirs):
+        dirs.extend(_follow_pth_files(d))
+    seen = set()
+    unique_dirs = []
+    for d in dirs:
+        if d not in seen:
+            seen.add(d)
+            unique_dirs.append(d)
+    return unique_dirs
 
 
 def _exists_as_module_or_package(top_name: str, root: Path) -> bool:
